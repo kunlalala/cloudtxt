@@ -286,15 +286,15 @@
       <section class="files">
         <div class="files-head"><span>Unused pictures</span></div>
         <p class="note">
-          A picture stays as long as any note mentions it. Pictures no note mentions are removed on this
-          device and in Drive after 30 days; this button does it now, and also sweeps pictures that exist
-          only in Drive.
+          Pictures that no note you can see mentions are deleted on this device and in Drive right away.
+          Pictures only deleted notes mention count as unused here — the automatic rule would keep them up to
+          60 days. Pictures that exist only in Drive are swept too.
         </p>
         {#if cleanupConfirm}
           <div class="confirm">
             <p>
-              Delete every picture that no note on this device or in Drive mentions? Pictures still in use are
-              kept. This cannot be undone.
+              Delete every picture that no note you can see mentions? Pictures of deleted notes are included,
+              pictures a visible note uses are kept. This cannot be undone.
             </p>
             <div class="row">
               <button onclick={() => (cleanupConfirm = false)}>Cancel</button>

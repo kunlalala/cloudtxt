@@ -278,16 +278,20 @@ class Sync {
   }
 
   /**
-   * Delete every picture no note mentions, on both sides, without waiting for the 30 day grace.
-   * A picture counts as used when a note on this device (tombstones included) or a note in the
-   * Drive copy mentions it, so a note that reached Drive but not this device yet is respected.
+   * Delete every picture no visible note mentions, on both sides, without waiting for the 30 day
+   * grace. Soft-deleted notes do not protect their pictures here (there is no trash screen, and
+   * the automatic rule would keep them for up to 60 more days), but a note in the Drive copy that
+   * this device has not merged yet — live or deleted — is still respected.
    */
   async cleanupImagesNow(): Promise<string> {
     if (this.running) await this.running
     await store.flush()
 
     const referenced = new Set<string>()
-    for (const note of store.notes) for (const id of imageIdsIn(note.content)) referenced.add(id)
+    for (const note of store.notes) {
+      if (note.deleted) continue
+      for (const id of imageIdsIn(note.content)) referenced.add(id)
+    }
 
     let removedRemote = 0
     let remoteBytes = 0
@@ -317,7 +321,7 @@ class Sync {
     if (removedRemote) parts.push(`${count(removedRemote)} deleted in Drive (${formatBytes(remoteBytes)})`)
     if (unused.length) parts.push(`${count(unused.length)} deleted on this device`)
     this.imagesSynced = true
-    return parts.length ? parts.join(' · ') : 'Nothing to clean up: every picture is still used by a note.'
+    return parts.length ? parts.join(' · ') : 'Nothing to clean up: every picture is used by a note you can see.'
   }
 
   /**
