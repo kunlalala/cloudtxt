@@ -280,17 +280,20 @@ class Sync {
   /**
    * Delete every picture no visible note mentions, on both sides, without waiting for the 30 day
    * grace. Soft-deleted notes do not protect their pictures here (there is no trash screen, and
-   * the automatic rule would keep them for up to 60 more days), but a note in the Drive copy that
-   * this device has not merged yet — live or deleted — is still respected.
+   * the automatic rule would keep them for up to 60 more days) — in this device's notes and in the
+   * Drive copy alike. A live note in the Drive copy that this device has not merged yet still
+   * protects its pictures.
    */
   async cleanupImagesNow(): Promise<string> {
     if (this.running) await this.running
     await store.flush()
 
     const referenced = new Set<string>()
+    const addRefs = (content: string) => {
+      for (const id of imageIdsIn(content)) referenced.add(id)
+    }
     for (const note of store.notes) {
-      if (note.deleted) continue
-      for (const id of imageIdsIn(note.content)) referenced.add(id)
+      if (!note.deleted) addRefs(note.content)
     }
 
     let removedRemote = 0
@@ -299,7 +302,7 @@ class Sync {
       const file = await drive.findFile(token, MAIN_FILE)
       if (file) {
         const remote = parseCloudData(await drive.readText(token, file.id))
-        for (const note of remote.notes) for (const id of imageIdsIn(note.content)) referenced.add(id)
+        for (const note of remote.notes) if (!note.deleted) addRefs(note.content)
       }
       for (const entry of await drive.listFiles(token)) {
         const id = imageIdFromFile(entry.name)
