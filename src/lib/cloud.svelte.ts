@@ -1,7 +1,7 @@
-import { CLIENT_ID, BACKUP_FILE, DRIVE_SCOPE, MAIN_FILE, TOKEN_LIFETIME_MS } from './config'
+import { CLIENT_ID, BACKUP_FILE, DRIVE_SCOPE, MAIN_FILE, SESSION_IDLE_MS, TOKEN_LIFETIME_MS } from './config'
 import * as drive from './drive'
 import { DriveError } from './drive'
-import { getMeta, setMeta } from './db'
+import { deleteMeta, getMeta, setMeta } from './db'
 import { store } from './store.svelte'
 import type { CloudData, Folder, Note } from './types'
 
@@ -10,6 +10,12 @@ export type CloudStatus = 'signed-out' | 'connecting' | 'signed-in' | 'expired'
 interface TokenInfo {
   accessToken: string
   expiresAt: number
+}
+
+/** Remembers that this device was allowed to use Drive, without keeping an expired token. */
+interface SessionInfo {
+  signedIn: true
+  lastGoodAt: number
 }
 
 interface TokenResponse {
@@ -41,6 +47,7 @@ export class AuthError extends Error {
 }
 
 const META_KEY = 'driveToken'
+const SESSION_KEY = 'driveSession'
 
 function reportError(e: unknown) {
   console.error('[cloudtxt] Drive meta write failed', e)
@@ -103,7 +110,7 @@ function plural(count: number, word: string) {
 export function friendlyError(e: unknown): string {
   if (e instanceof AuthError) return e.message
   if (e instanceof DriveError) {
-    if (e.status === 401) return 'Google sign-in expired. Sign in again.'
+    if (e.status === 401) return 'Google sign-in expired. It renews on your next action.'
     if (e.status === 403)
       return `Google refused the request: ${e.message}. Check that the Drive API is enabled and that this address is listed as an authorized JavaScript origin for the OAuth client.`
     if (e.status === 404) return 'That file is no longer in Drive (it may have been deleted).'
@@ -124,49 +131,112 @@ class Cloud {
   /** files currently in the app's hidden Drive folder */
   files = $state<drive.DriveFile[]>([])
 
-  /** true when a token (even a stale one) is kept, so background sync may try */
+  /** true when a token is available, or when this device may still renew one silently */
   get hasSession() {
-    return !!this.token
+    return !!this.token || !!this.session
+  }
+
+  /** true when the 1 hour token is spent but the device is allowed to fetch a new one */
+  get needsRenewal() {
+    return !!this.session && (!this.token || this.token.expiresAt <= Date.now() + 60_000)
   }
 
   private token: TokenInfo | null = null
+  private session: SessionInfo | null = null
   private gis?: Promise<OAuth2Api>
+  private gisReady = false
+  private primeTimer: ReturnType<typeof setTimeout> | undefined
+
+  /** true once the Google library is loaded, which is what makes a gesture-driven renewal work */
+  get gisLoaded() {
+    return this.gisReady
+  }
 
   async init() {
     if (!this.configured) return
-    const saved = await getMeta<TokenInfo | null>(META_KEY)
-    if (!saved?.accessToken) return
-    this.token = saved
-    if (saved.expiresAt > Date.now() + 60_000) {
+    const [saved, remembered] = await Promise.all([
+      getMeta<TokenInfo | null>(META_KEY),
+      getMeta<SessionInfo | null>(SESSION_KEY),
+    ])
+    // builds before the session marker existed only kept the token: adopt it once
+    const session = remembered ?? (saved?.accessToken ? { signedIn: true, lastGoodAt: saved.expiresAt } : null)
+    if (session?.signedIn && Date.now() - (session.lastGoodAt || 0) <= SESSION_IDLE_MS) {
+      this.session = session
+      if (!remembered) void setMeta(SESSION_KEY, session).catch(reportError)
+    } else {
+      if (session) await this.forgetSession()
+      // an expired token cannot be used again, so it is never kept around
+      if (saved) await deleteMeta(META_KEY).catch(reportError)
+      return
+    }
+
+    if (saved?.accessToken && saved.expiresAt > Date.now() + 60_000) {
+      this.token = saved
       this.status = 'signed-in'
+      // load the script before the code runs out, or the renewal gesture has nothing to call
+      this.schedulePrime()
       // a stored token may have been revoked elsewhere; check quietly and never prompt here
       void this.refreshFiles(true)
-    } else {
-      this.status = 'expired'
+      return
+    }
+    if (saved) await deleteMeta(META_KEY).catch(reportError)
+    this.status = 'expired'
+    void this.primeGis()
+  }
+
+  /** warm the Google library just before the code expires, so a gesture can renew it */
+  private schedulePrime() {
+    clearTimeout(this.primeTimer)
+    if (!this.session) return
+    const left = this.token ? this.token.expiresAt - Date.now() - 60_000 : 0
+    this.primeTimer = setTimeout(() => void this.primeGis(), Math.max(0, left))
+  }
+
+  /**
+   * Load the Google script before the user acts. Requesting a token inside a gesture handler
+   * only works while the library is already there: awaiting a download burns the activation
+   * the browser grants, and the sign-in window is then blocked.
+   */
+  async primeGis() {
+    clearTimeout(this.primeTimer)
+    if (!this.configured || !this.session) return
+    try {
+      await this.loadGis()
+    } catch {
+      // a later attempt retries the download
     }
   }
 
   private loadGis(): Promise<OAuth2Api> {
-    this.gis ??= new Promise<OAuth2Api>((resolve, reject) => {
-      const win = window as unknown as { google?: { accounts?: { oauth2?: OAuth2Api } } }
-      const ready = () => {
-        const api = win.google?.accounts?.oauth2
-        if (api) resolve(api)
-        else reject(new AuthError('Google sign-in could not start. Reload the page and try again.'))
-      }
-      if (win.google?.accounts?.oauth2) {
-        ready()
-        return
-      }
-      const script = document.createElement('script')
-      script.src = 'https://accounts.google.com/gsi/client'
-      script.async = true
-      script.defer = true
-      script.onload = ready
-      script.onerror = () =>
-        reject(new AuthError('Could not load Google sign-in. Check your connection and try again.'))
-      document.head.appendChild(script)
-    })
+    if (!this.gis) {
+      const created = new Promise<OAuth2Api>((resolve, reject) => {
+        const win = window as unknown as { google?: { accounts?: { oauth2?: OAuth2Api } } }
+        const ready = () => {
+          const api = win.google?.accounts?.oauth2
+          if (api) {
+            this.gisReady = true
+            resolve(api)
+          } else reject(new AuthError('Google sign-in could not start. Reload the page and try again.'))
+        }
+        if (win.google?.accounts?.oauth2) {
+          ready()
+          return
+        }
+        const script = document.createElement('script')
+        script.src = 'https://accounts.google.com/gsi/client'
+        script.async = true
+        script.defer = true
+        script.onload = ready
+        script.onerror = () =>
+          reject(new AuthError('Could not load Google sign-in. Check your connection and try again.'))
+        document.head.appendChild(script)
+      })
+      this.gis = created
+      // a failed download must not be cached, or every later attempt reuses the rejection
+      created.catch(() => {
+        if (this.gis === created) this.gis = undefined
+      })
+    }
     return this.gis
   }
 
@@ -201,13 +271,52 @@ class Cloud {
     const seconds = Number(expiresIn)
     const lifetime = Number.isFinite(seconds) && seconds > 60 ? seconds * 1000 : TOKEN_LIFETIME_MS
     this.token = { accessToken: token, expiresAt: Date.now() + Math.min(lifetime, TOKEN_LIFETIME_MS) }
-    await setMeta(META_KEY, this.token).catch(reportError)
+    this.session = { signedIn: true, lastGoodAt: Date.now() }
+    this.schedulePrime()
+    await Promise.all([setMeta(META_KEY, this.token), setMeta(SESSION_KEY, this.session)]).catch(reportError)
   }
 
+  /** The token is spent: drop it, but keep the permission note so the next action can renew. */
   async markExpired() {
     this.token = null
     this.status = 'expired'
-    await setMeta(META_KEY, null).catch(reportError)
+    clearTimeout(this.primeTimer)
+    await deleteMeta(META_KEY).catch(reportError)
+    void this.primeGis()
+  }
+
+  /** Forget that this device was allowed to use Drive (sign out, or too long unused). */
+  async forgetSession() {
+    clearTimeout(this.primeTimer)
+    this.token = null
+    this.session = null
+    this.status = 'signed-out'
+    await Promise.all([deleteMeta(META_KEY), deleteMeta(SESSION_KEY)]).catch(reportError)
+  }
+
+  /**
+   * Make sure a usable token exists. Called from user gestures (typing, tapping, opening the
+   * Drive panel), so Google can show its short window when it needs one.
+   */
+  async renewIfNeeded(): Promise<boolean> {
+    if (this.token && this.token.expiresAt > Date.now() + 60_000) return true
+    if (!this.configured || !this.session) return false
+    try {
+      await this.refreshToken()
+      this.error = ''
+      return true
+    } catch (e) {
+      const message = friendlyError(e)
+      // a real refusal (not a closed window) means this device no longer holds the permission
+      if (/access_denied|invalid_grant|denied/i.test(message)) {
+        await this.forgetSession()
+        this.error = message
+        return false
+      }
+      this.status = 'expired'
+      this.error = message
+      return false
+    }
   }
 
   /** A stale token is renewed silently; Google shows UI only if consent is really gone. */
@@ -219,23 +328,21 @@ class Cloud {
 
   async run<T>(fn: (token: string) => Promise<T>, allowRefresh = true): Promise<T> {
     if (!this.token || this.token.expiresAt <= Date.now() + 60_000) {
-      if (!allowRefresh) throw new AuthError('Google sign-in expired. Sign in again.')
+      if (!allowRefresh) throw new AuthError('Waiting for the next action to renew Google access.')
       await this.refreshToken()
     }
     const current = this.token
-    if (!current) throw new AuthError('Google sign-in expired. Sign in again.')
+    if (!current) throw new AuthError('Waiting for the next action to renew Google access.')
     try {
       return await fn(current.accessToken)
     } catch (e) {
       if (!(e instanceof DriveError) || e.status !== 401) throw e
-      if (!allowRefresh) {
-        await this.markExpired()
-        throw new AuthError('Google sign-in expired. Sign in again.')
-      }
+      // the code was refused: drop it, keep the permission note so a gesture can renew
       await this.markExpired()
+      if (!allowRefresh) throw new AuthError('Waiting for the next action to renew Google access.')
       await this.refreshToken()
       const fresh = this.token
-      if (!fresh) throw new AuthError('Google sign-in expired. Sign in again.')
+      if (!fresh) throw new AuthError('Waiting for the next action to renew Google access.')
       return await fn(fresh.accessToken)
     }
   }
@@ -255,19 +362,17 @@ class Cloud {
       this.message = 'Signed in. Nothing has been uploaded yet.'
       await this.refreshFiles()
     } catch (e) {
-      this.status = this.token ? 'signed-in' : 'signed-out'
+      this.status = this.token ? 'signed-in' : this.session ? 'expired' : 'signed-out'
       this.error = friendlyError(e)
     }
   }
 
   async signOut() {
     const current = this.token?.accessToken
-    this.token = null
     this.files = []
     this.message = ''
     this.error = ''
-    this.status = 'signed-out'
-    await setMeta(META_KEY, null).catch(reportError)
+    await this.forgetSession()
     if (current) {
       // best effort: also drop the permission grant behind this token
       void fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(current)}`, {

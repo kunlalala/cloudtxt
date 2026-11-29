@@ -12,7 +12,7 @@ import { mergeCloudData, sameCloudData, type MergeStats } from './merge'
 import { store } from './store.svelte'
 import type { CloudData, StoredImage } from './types'
 
-export type SyncState = 'off' | 'idle' | 'syncing' | 'waiting' | 'error'
+export type SyncState = 'off' | 'idle' | 'syncing' | 'waiting' | 'auth' | 'error'
 
 const EDIT_DEBOUNCE = 5000
 const RETRY_BASE = 30_000
@@ -38,6 +38,7 @@ class Sync {
 
   private timer: ReturnType<typeof setTimeout> | undefined
   private running: Promise<void> | null = null
+  private renewing: Promise<boolean> | null = null
   private dirty = false
   /** set when an image was added locally, cleared after a successful image round */
   imagesDirty = false
@@ -82,6 +83,10 @@ class Sync {
       this.state = 'off'
       return
     }
+    if (cloud.needsRenewal) {
+      this.state = 'auth'
+      return
+    }
     if (!navigator.onLine) {
       this.state = 'waiting'
       return
@@ -98,7 +103,8 @@ class Sync {
       this.state = 'off'
       return
     }
-    if (!navigator.onLine) this.state = 'waiting'
+    if (cloud.needsRenewal) this.state = 'auth'
+    else if (!navigator.onLine) this.state = 'waiting'
     else this.state = 'idle'
     this.schedule(500)
   }
@@ -120,8 +126,44 @@ class Sync {
 
   schedule(ms = EDIT_DEBOUNCE) {
     if (!this.auto || this.paused || !cloud.hasSession) return
+    if (cloud.needsRenewal) {
+      this.state = 'auth'
+      return
+    }
     clearTimeout(this.timer)
     this.timer = setTimeout(() => void this.syncNow('auto'), ms)
+  }
+
+  /**
+   * Renew the Google token, then catch up. Only called from something the user just did
+   * (typing, tapping, switching back to the app, opening the panel), because that gesture is
+   * what lets Google show its window when it needs one.
+   */
+  async renewAndSync(): Promise<void> {
+    if (!cloud.configured || !cloud.hasSession || !cloud.needsRenewal) return
+    if (this.renewing) {
+      await this.renewing
+      return
+    }
+    // without the library loaded, the request would download it mid-gesture and be blocked
+    if (!cloud.gisLoaded) {
+      void cloud.primeGis()
+      this.state = 'auth'
+      this.error = 'Preparing Google sign-in — try Renew again in a moment.'
+      return
+    }
+    this.renewing = cloud.renewIfNeeded()
+    const ok = await this.renewing
+    this.renewing = null
+    if (!ok) {
+      this.state = 'auth'
+      this.error = cloud.error || 'Google access could not be renewed. Tap Renew access.'
+      return
+    }
+    this.error = ''
+    if (!this.auto) return
+    this.state = 'idle'
+    await this.syncNow('auto')
   }
 
   async syncNow(reason: 'start' | 'auto' | 'manual' = 'auto'): Promise<void> {
@@ -135,6 +177,21 @@ class Sync {
     if (!navigator.onLine) {
       this.state = 'waiting'
       this.error = ''
+      return
+    }
+    // a manual click is also a user gesture, so an expired token can be renewed right here
+    if (manual && cloud.needsRenewal) {
+      if (!cloud.gisLoaded) {
+        void cloud.primeGis()
+        this.state = 'auth'
+        this.error = 'Preparing Google sign-in — press Sync now again in a moment.'
+        return
+      }
+      await cloud.renewIfNeeded()
+    }
+    if (cloud.needsRenewal) {
+      this.state = 'auth'
+      this.error = cloud.error || ''
       return
     }
     this.running = this.run(manual).finally(() => {
@@ -200,8 +257,10 @@ class Sync {
       }
     } catch (e) {
       if (e instanceof AuthError) {
+        // the token is spent, not the permission: keep the session note and wait for the
+        // next thing the user does, which will renew it without a trip to the panel
         void cloud.markExpired()
-        this.state = 'error'
+        this.state = 'auth'
         this.error = friendlyError(e)
         return
       }

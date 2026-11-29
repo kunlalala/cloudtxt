@@ -25,3 +25,10 @@ export const BACKUP_ROTATE_MS = 10 * 60 * 1000
 
 /** Google access tokens live about 1 hour; refresh a little earlier. */
 export const TOKEN_LIFETIME_MS = 55 * 60 * 1000
+
+/**
+ * How long a device remembers that it was signed in, so a stale access token can be renewed
+ * without another trip through the Drive panel. A permission that went unused this long is
+ * forgotten again.
+ */
+export const SESSION_IDLE_MS = 7 * 24 * 60 * 60 * 1000

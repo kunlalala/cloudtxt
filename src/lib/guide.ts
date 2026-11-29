@@ -105,7 +105,7 @@ export const guide: GuideSection[] = [
         id: 'local-idb',
         title: 'Clear IndexedDB in the browser',
         detail:
-          'Do this in every browser / device you used: browser settings → privacy → site data → find this site → delete; or DevTools → Application → Storage → Clear site data. The database name is cloudtxt; besides folders and notes it holds the meta store (stored Google access token driveToken, sync settings autoSync/lastSyncAt, the local safety copy backupBeforeDownload) and the images store with every compressed picture. On an installed app, sign out in the Drive panel first so the token is revoked, then clear the site data.',
+          'Do this in every browser / device you used: browser settings → privacy → site data → find this site → delete; or DevTools → Application → Storage → Clear site data. The database name is cloudtxt; besides folders and notes it holds the meta store (the current Google access token driveToken, the "signed in on this device" marker driveSession, sync settings autoSync/lastSyncAt, the local safety copy backupBeforeDownload) and the images store with every compressed picture. On an installed app, sign out in the Drive panel first: that revokes the token and deletes driveToken and driveSession, then clear the site data.',
         status: 'active',
       },
       {

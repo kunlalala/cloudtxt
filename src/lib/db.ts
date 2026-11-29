@@ -92,3 +92,7 @@ export async function getMeta<T>(key: string): Promise<T | undefined> {
 export async function setMeta(key: string, value: unknown) {
   await (await db()).put('meta', value, key)
 }
+
+export async function deleteMeta(key: string) {
+  await (await db()).delete('meta', key)
+}

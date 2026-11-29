@@ -60,14 +60,26 @@
     }
   }
 
-  const connected = $derived(online && cloud.status === 'signed-in' && sync.state !== 'error')
+  const connected = $derived(
+    online && cloud.status === 'signed-in' && sync.state !== 'error' && sync.state !== 'auth',
+  )
   /** the most specific reason why this device is not talking to Drive right now */
   const notice = $derived.by(() => {
     if (!noticeReady) return null
     if (cloud.status === 'expired')
-      return { key: 'expired', text: 'Google sign-in expired. Notes stay on this device — tap the cloud icon to sign in again.' }
+      return {
+        key: `expired:${cloud.error}`,
+        text: cloud.error
+          ? `Google access could not be renewed: ${cloud.error} Notes stay on this device — use Renew now to try again.`
+          : 'Google access expired. It renews by itself the next time you type or tap. Notes stay on this device meanwhile.',
+      }
     if (cloud.status === 'signed-out')
       return { key: 'signed-out', text: 'Not signed in. Notes are saved on this device only — tap the cloud icon to connect Google Drive.' }
+    if (sync.state === 'auth' && sync.error)
+      return {
+        key: `auth:${sync.error}`,
+        text: `Google access needs a renewal: ${sync.error} Notes stay on this device — use Renew now.`,
+      }
     if (sync.state === 'error' && sync.error)
       return { key: `sync:${sync.error}`, text: `Not connected: ${sync.error} Notes stay on this device.` }
     if (!online)
@@ -88,6 +100,22 @@
 
   function dismissNotice() {
     if (notice && !dismissed.includes(notice.key)) writeDismissed([...dismissed, notice.key])
+  }
+
+  /** Typing, tapping or coming back is enough to renew a spent access token. */
+  let lastRenewAt = 0
+  const RENEW_THROTTLE_MS = 30_000
+
+  function tryRenew() {
+    if (!cloud.needsRenewal) return
+    // the library has to be ready before the gesture, otherwise Google's window gets blocked
+    if (!cloud.gisLoaded) {
+      void cloud.primeGis()
+      return
+    }
+    if (Date.now() - lastRenewAt < RENEW_THROTTLE_MS) return
+    lastRenewAt = Date.now()
+    void sync.renewAndSync()
   }
 
   const isDesktop = () => window.matchMedia('(min-width: 768px)').matches
@@ -167,6 +195,18 @@
     window.addEventListener('online', onOnline)
     window.addEventListener('offline', onOffline)
 
+    // the Drive token lasts about an hour; renew it from the next real user action instead of
+    // asking for a click on the sign-in button
+    window.addEventListener('pointerdown', tryRenew, { passive: true, capture: true })
+    window.addEventListener('keydown', tryRenew, { passive: true, capture: true })
+    const onReturn = () => {
+      if (document.visibilityState !== 'visible') return
+      // warm the Google library now; the renewal itself uses the next real gesture
+      if (cloud.needsRenewal) void cloud.primeGis()
+      else tryRenew()
+    }
+    document.addEventListener('visibilitychange', onReturn)
+
     // Ctrl/Cmd+F finds inside the open note; Ctrl/Cmd+Shift+F searches every note. While a panel
     // or dialog is open the shortcuts stay out of the way (and keep the browser's own find closed).
     const onShortcut = (e: KeyboardEvent) => {
@@ -196,6 +236,9 @@
       window.removeEventListener('pagehide', flush)
       window.removeEventListener('online', onOnline)
       window.removeEventListener('offline', onOffline)
+      window.removeEventListener('pointerdown', tryRenew, { capture: true })
+      window.removeEventListener('keydown', tryRenew, { capture: true })
+      document.removeEventListener('visibilitychange', onReturn)
       window.removeEventListener('keydown', onShortcut, true)
       vv?.removeEventListener('resize', fit)
       vv?.removeEventListener('scroll', fit)
@@ -238,7 +281,7 @@
       <button
         class="cloud"
         class:on={cloud.status === 'signed-in'}
-        class:warn={cloud.status === 'expired' || sync.state === 'error'}
+        class:warn={cloud.status === 'expired' || sync.state === 'error' || sync.state === 'auth'}
         class:syncing={sync.state === 'syncing'}
         aria-label="Google Drive"
         title="Google Drive"
@@ -334,6 +377,9 @@
     {#if showNotice && notice}
       <div class="toast notice" role="status">
         <span>{notice.text}</span>
+        {#if cloud.needsRenewal}
+          <button class="go" onclick={() => void sync.renewAndSync()}>Renew now</button>
+        {/if}
         <button class="later" aria-label="Dismiss" onclick={dismissNotice}>✕</button>
       </div>
     {/if}

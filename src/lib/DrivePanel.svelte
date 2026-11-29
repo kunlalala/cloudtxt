@@ -12,6 +12,11 @@
   onMount(() => {
     // silent: opening the panel must never trigger a Google pop-up by itself
     if (cloud.status === 'signed-in') void cloud.refreshFiles(true)
+    // opening the panel is a user gesture, so a spent token can be renewed right here
+    if (cloud.needsRenewal) {
+      if (cloud.gisLoaded) void sync.renewAndSync()
+      else void cloud.primeGis()
+    }
   })
 
   function ago(ms: number) {
@@ -28,16 +33,22 @@
       ? 'Syncing…'
       : sync.state === 'waiting'
         ? 'Waiting for a network connection'
-        : sync.state === 'error'
-          ? 'Sync failed'
-          : !sync.auto
-            ? 'Automatic sync is off'
-            : sync.lastSyncAt
-              ? `Synced ${ago(sync.lastSyncAt)}`
-              : 'Not synced yet',
+        : sync.state === 'auth'
+          ? 'Waiting to renew Google access'
+          : sync.state === 'error'
+            ? 'Sync failed'
+            : !sync.auto
+              ? 'Automatic sync is off'
+              : sync.lastSyncAt
+                ? `Synced ${ago(sync.lastSyncAt)}`
+                : 'Not synced yet',
   )
 
   async function signIn() {
+    if (cloud.needsRenewal) {
+      await sync.renewAndSync()
+      return
+    }
     await cloud.signIn()
     if (cloud.status === 'signed-in') void sync.syncNow('manual')
   }
@@ -77,7 +88,7 @@
       : cloud.status === 'connecting'
         ? 'Signing in…'
         : cloud.status === 'expired'
-          ? 'Session expired'
+          ? 'Access expired'
           : 'Not connected',
   )
 
@@ -137,13 +148,19 @@
         your Drive stays invisible to cloudtxt.
       </p>
       <button class="wide primary" disabled={cloud.status === 'connecting'} onclick={signIn}>
-        {cloud.status === 'expired' ? 'Sign in again' : 'Sign in with Google'}
+        {cloud.needsRenewal ? 'Renew access' : 'Sign in with Google'}
       </button>
+      {#if cloud.needsRenewal}
+        <p class="note">
+          Google access codes last about an hour. This device renews them by itself the next time you type or
+          tap; the button is the manual way to do it now.
+        </p>
+      {/if}
     {:else}
       <div class="synccard">
         <div class="row">
           <span class="sync-now">
-            <span class="dot" class:on={sync.state === 'syncing'} class:warn={sync.state === 'error'}></span>
+            <span class="dot" class:on={sync.state === 'syncing'} class:warn={sync.state === 'error' || sync.state === 'auth'}></span>
             {syncText}
           </span>
           <button disabled={!!cloud.busy || sync.state === 'syncing'} onclick={() => sync.syncNow('manual')}>
@@ -232,7 +249,8 @@
       <section class="about">
         <p class="note">
           Uploaded: folders and notes only (including items marked deleted). Kept on this device: indent width,
-          outline setting, folded lines, and the Google token. Scope: <code>drive.appdata</code>.
+          outline setting, folded lines, and — while signed in — the Google access token (about one hour) plus a
+          "signed in here" marker that expires after 7 days without a renewal. Scope: <code>drive.appdata</code>.
         </p>
       </section>
 
