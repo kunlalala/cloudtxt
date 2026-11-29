@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { cloud } from './cloud.svelte'
+  import { cloud, friendlyError } from './cloud.svelte'
   import { sync } from './sync.svelte'
   import { store } from './store.svelte'
   import { BACKUP_FILE, MAIN_FILE } from './config'
+  import { formatBytes, imageIdFromFile } from './images'
 
   let { onclose }: { onclose: () => void } = $props()
 
@@ -104,6 +105,35 @@
 
   const main = $derived(cloud.files.find((f) => f.name === MAIN_FILE))
   const backup = $derived(cloud.files.find((f) => f.name === BACKUP_FILE))
+
+  const imageFiles = $derived(cloud.files.filter((f) => imageIdFromFile(f.name) !== null))
+  const dataFiles = $derived(cloud.files.filter((f) => imageIdFromFile(f.name) === null))
+  const totalBytes = $derived(cloud.files.reduce((sum, f) => sum + Number(f.size || 0), 0))
+  const dataBytes = $derived(dataFiles.reduce((sum, f) => sum + Number(f.size || 0), 0))
+  const imageBytes = $derived(imageFiles.reduce((sum, f) => sum + Number(f.size || 0), 0))
+
+  let cleanupConfirm = $state(false)
+  let cleaning = $state(false)
+  let cleanupMessage = $state('')
+  let cleanupError = $state('')
+
+  async function cleanup() {
+    cleanupConfirm = false
+    cleaning = true
+    cleanupMessage = ''
+    cleanupError = ''
+    const resume = sync.pause()
+    try {
+      cleanupMessage = await sync.cleanupImagesNow()
+      await cloud.refreshFiles(true)
+    } catch (e) {
+      cleanupError = friendlyError(e)
+    } finally {
+      resume()
+      cleaning = false
+      sync.refreshState()
+    }
+  }
 
   function fmt(iso?: string) {
     if (!iso) return ''
@@ -222,17 +252,24 @@
     {#if cloud.status === 'signed-in'}
       <section class="files">
         <div class="files-head">
-          <span>Files in app data folder</span>
+          <span>
+            Files in app data folder · {cloud.files.length} file{cloud.files.length === 1 ? '' : 's'} ·
+            {formatBytes(totalBytes)}
+          </span>
           <button class="link" disabled={!!cloud.busy} onclick={() => cloud.refreshFiles()}>Refresh</button>
         </div>
         {#if cloud.files.length === 0}
           <p class="note">Nothing yet.</p>
         {:else}
+          <p class="note">
+            Notes and backups: {dataFiles.length} file{dataFiles.length === 1 ? '' : 's'} ·
+            {formatBytes(dataBytes)}. Pictures: {imageFiles.length} · {formatBytes(imageBytes)}.
+          </p>
           <ul>
             {#each cloud.files as f (f.id)}
               <li>
                 <span class="name">{f.name}</span>
-                <span class="when">{fmt(f.modifiedTime)}</span>
+                <span class="when">{fmt(f.modifiedTime)} · {formatBytes(Number(f.size || 0))}</span>
               </li>
             {/each}
           </ul>
@@ -244,6 +281,35 @@
               : 'No older copy in Drive yet.'}
           </p>
         {/if}
+      </section>
+
+      <section class="files">
+        <div class="files-head"><span>Unused pictures</span></div>
+        <p class="note">
+          A picture stays as long as any note mentions it. Pictures no note mentions are removed on this
+          device and in Drive after 30 days; this button does it now, and also sweeps pictures that exist
+          only in Drive.
+        </p>
+        {#if cleanupConfirm}
+          <div class="confirm">
+            <p>
+              Delete every picture that no note on this device or in Drive mentions? Pictures still in use are
+              kept. This cannot be undone.
+            </p>
+            <div class="row">
+              <button onclick={() => (cleanupConfirm = false)}>Cancel</button>
+              <button class="danger" disabled={cleaning} onclick={cleanup}>Delete unused pictures</button>
+            </div>
+          </div>
+        {:else}
+          <div class="row">
+            <button disabled={cleaning || !!cloud.busy} onclick={() => (cleanupConfirm = true)}>
+              {cleaning ? 'Cleaning…' : 'Clean up unused pictures'}
+            </button>
+          </div>
+        {/if}
+        {#if cleanupMessage}<p class="ok">{cleanupMessage}</p>{/if}
+        {#if cleanupError}<p class="error">{cleanupError}</p>{/if}
       </section>
 
       <section class="about">

@@ -7,7 +7,7 @@ import { AuthError, cloud, friendlyError, parseCloudData } from './cloud.svelte'
 import { BACKUP_ROTATE_MS, MAIN_FILE } from './config'
 import { deleteImages, getMeta, listImages, putImage, setMeta } from './db'
 import * as drive from './drive'
-import { forgetImageUrl, IMAGE_GRACE_MS, imageIdsIn } from './images'
+import { forgetImageUrl, formatBytes, imageIdFromFile, IMAGE_GRACE_MS, imageIdsIn } from './images'
 import { mergeCloudData, sameCloudData, type MergeStats } from './merge'
 import { store } from './store.svelte'
 import type { CloudData, StoredImage } from './types'
@@ -275,6 +275,49 @@ class Sync {
     } finally {
       if (this.state === 'syncing') this.state = 'idle'
     }
+  }
+
+  /**
+   * Delete every picture no note mentions, on both sides, without waiting for the 30 day grace.
+   * A picture counts as used when a note on this device (tombstones included) or a note in the
+   * Drive copy mentions it, so a note that reached Drive but not this device yet is respected.
+   */
+  async cleanupImagesNow(): Promise<string> {
+    if (this.running) await this.running
+    await store.flush()
+
+    const referenced = new Set<string>()
+    for (const note of store.notes) for (const id of imageIdsIn(note.content)) referenced.add(id)
+
+    let removedRemote = 0
+    let remoteBytes = 0
+    await cloud.run(async (token) => {
+      const file = await drive.findFile(token, MAIN_FILE)
+      if (file) {
+        const remote = parseCloudData(await drive.readText(token, file.id))
+        for (const note of remote.notes) for (const id of imageIdsIn(note.content)) referenced.add(id)
+      }
+      for (const entry of await drive.listFiles(token)) {
+        const id = imageIdFromFile(entry.name)
+        if (!id || referenced.has(id)) continue
+        await drive.deleteFile(token, entry.id)
+        removedRemote++
+        remoteBytes += Number(entry.size || 0)
+      }
+    }, true)
+
+    const unused = (await listImages()).filter((image) => !referenced.has(image.id))
+    if (unused.length) {
+      await deleteImages(unused.map((image) => image.id))
+      for (const image of unused) forgetImageUrl(image.id)
+    }
+
+    const count = (n: number) => `${n} picture${n === 1 ? '' : 's'}`
+    const parts: string[] = []
+    if (removedRemote) parts.push(`${count(removedRemote)} deleted in Drive (${formatBytes(remoteBytes)})`)
+    if (unused.length) parts.push(`${count(unused.length)} deleted on this device`)
+    this.imagesSynced = true
+    return parts.length ? parts.join(' · ') : 'Nothing to clean up: every picture is still used by a note.'
   }
 
   /**

@@ -23,6 +23,12 @@ export function imageIdsIn(text: string): string[] {
   return [...ids]
 }
 
+/** The picture id behind an img_<id>.jpg file name, or null for any other file. */
+export function imageIdFromFile(name: string): string | null {
+  const m = /^img_(.+)\.jpg$/i.exec(name)
+  return m ? m[1] : null
+}
+
 export function stripImageTokens(text: string) {
   return text.replace(TOKEN, ' ')
 }
