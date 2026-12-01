@@ -70,8 +70,8 @@
       return {
         key: `expired:${cloud.error}`,
         text: cloud.error
-          ? `Google access could not be renewed: ${cloud.error} Notes stay on this device — use Renew now to try again.`
-          : 'Google access expired. It renews by itself the next time you type or tap. Notes stay on this device meanwhile.',
+          ? `Google access could not be renewed: ${cloud.error} Notes stay on this device.`
+          : 'Google access expired. It renews by itself when the app opens, when you come back, or when it next needs to sync. Notes stay on this device meanwhile.',
       }
     if (cloud.status === 'signed-out')
       return { key: 'signed-out', text: 'Not signed in. Notes are saved on this device only — tap the cloud icon to connect Google Drive.' }
@@ -201,8 +201,8 @@
     window.addEventListener('keydown', tryRenew, { passive: true, capture: true })
     const onReturn = () => {
       if (document.visibilityState !== 'visible') return
-      // warm the Google library now; the renewal itself uses the next real gesture
-      if (cloud.needsRenewal) void cloud.primeGis()
+      // coming back is a good moment for a window-less renewal; a click is not needed
+      if (cloud.needsRenewal) void sync.renewAndSync(false)
       else tryRenew()
     }
     document.addEventListener('visibilitychange', onReturn)

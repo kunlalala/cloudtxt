@@ -28,7 +28,6 @@ interface TokenResponse {
 interface TokenClient {
   requestAccessToken: (override?: { prompt?: string }) => void
 }
-
 interface OAuth2Api {
   initTokenClient: (config: {
     client_id: string
@@ -241,7 +240,13 @@ class Cloud {
   }
 
   /** Ask Google for a token. An empty prompt returns without UI when consent is still granted. */
-  private async requestToken(prompt: '' | 'consent'): Promise<string> {
+  /**
+   * Ask Google for a token.
+   * - `'none'` never shows UI: it returns a token while the Google account is still signed in and
+   *   the permission is still granted, and fails otherwise. This is what makes app start silent.
+   * - `''` shows Google's window only when it really needs a decision (used from a user gesture).
+   */
+  private async requestToken(prompt: '' | 'consent' | 'none'): Promise<string> {
     const oauth2 = await this.loadGis()
     return await new Promise<string>((resolve, reject) => {
       const client = oauth2.initTokenClient({
@@ -295,14 +300,29 @@ class Cloud {
   }
 
   /**
-   * Make sure a usable token exists. Called from user gestures (typing, tapping, opening the
-   * Drive panel), so Google can show its short window when it needs one.
+   * Make sure a usable token exists.
+   * The first attempt is always silent (`prompt: 'none'`), so a device that opened the app after
+   * the hour ran out signs in by itself with no window and no click, as long as the Google account
+   * is still signed in. Only when Google wants a decision does it need a user gesture
+   * (`interactive`), because browsers block a visible pop-up that nobody clicked for.
    */
-  async renewIfNeeded(): Promise<boolean> {
+  async renewIfNeeded(interactive = true): Promise<boolean> {
     if (this.token && this.token.expiresAt > Date.now() + 60_000) return true
     if (!this.configured || !this.session) return false
     try {
-      await this.refreshToken()
+      await this.refreshToken('none')
+      this.error = ''
+      return true
+    } catch {
+      // silent renewal is best effort: a blocked hidden window or a spent Google session is normal
+    }
+    if (!interactive) {
+      this.status = 'expired'
+      this.error = ''
+      return false
+    }
+    try {
+      await this.refreshToken('')
       this.error = ''
       return true
     } catch (e) {
@@ -319,9 +339,9 @@ class Cloud {
     }
   }
 
-  /** A stale token is renewed silently; Google shows UI only if consent is really gone. */
-  private async refreshToken() {
-    const token = await this.requestToken('')
+  /** Exchange a (silent or visible) Google request for a stored token. */
+  private async refreshToken(prompt: '' | 'none') {
+    const token = await this.requestToken(prompt)
     await this.accept(token)
     this.status = 'signed-in'
   }
@@ -329,7 +349,7 @@ class Cloud {
   async run<T>(fn: (token: string) => Promise<T>, allowRefresh = true): Promise<T> {
     if (!this.token || this.token.expiresAt <= Date.now() + 60_000) {
       if (!allowRefresh) throw new AuthError('Waiting for the next action to renew Google access.')
-      await this.refreshToken()
+      if (!(await this.renewIfNeeded(true))) throw new AuthError('Google sign-in expired. Sign in again.')
     }
     const current = this.token
     if (!current) throw new AuthError('Waiting for the next action to renew Google access.')
@@ -340,7 +360,7 @@ class Cloud {
       // the code was refused: drop it, keep the permission note so a gesture can renew
       await this.markExpired()
       if (!allowRefresh) throw new AuthError('Waiting for the next action to renew Google access.')
-      await this.refreshToken()
+      if (!(await this.renewIfNeeded(true))) throw new AuthError('Google sign-in expired. Sign in again.')
       const fresh = this.token
       if (!fresh) throw new AuthError('Waiting for the next action to renew Google access.')
       return await fn(fresh.accessToken)

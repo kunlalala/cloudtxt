@@ -182,8 +182,9 @@
       </button>
       {#if cloud.needsRenewal}
         <p class="note">
-          Google access codes last about an hour. This device renews them by itself the next time you type or
-          tap; the button is the manual way to do it now.
+          Google access codes last about an hour. This device renews them by itself — without a window and
+          without a click — when the app opens, when you come back to it, and whenever it needs to sync; a
+          Google window appears only if Google really needs a decision.
         </p>
       {/if}
     {:else}

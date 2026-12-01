@@ -18,6 +18,8 @@ const EDIT_DEBOUNCE = 5000
 const RETRY_BASE = 30_000
 const RETRY_MAX = 5 * 60_000
 const VISIBLE_MIN_GAP = 20_000
+/** a silent (window-less) renewal is retried at most this often */
+const SILENT_RETRY_MS = 60_000
 
 function describe(stats: MergeStats, applied: number) {
   const parts: string[] = []
@@ -39,6 +41,7 @@ class Sync {
   private timer: ReturnType<typeof setTimeout> | undefined
   private running: Promise<void> | null = null
   private renewing: Promise<boolean> | null = null
+  private lastSilentTry = 0
   private dirty = false
   /** set when an image was added locally, cleared after a successful image round */
   imagesDirty = false
@@ -128,36 +131,44 @@ class Sync {
     if (!this.auto || this.paused || !cloud.hasSession) return
     if (cloud.needsRenewal) {
       this.state = 'auth'
+      this.silentRenew()
       return
     }
     clearTimeout(this.timer)
     this.timer = setTimeout(() => void this.syncNow('auto'), ms)
   }
 
+  /** a silent renewal needs no gesture, so it can be tried on its own (no window, no click) */
+  private silentRenew() {
+    if (Date.now() - this.lastSilentTry < SILENT_RETRY_MS) return
+    this.lastSilentTry = Date.now()
+    void this.renewAndSync(false)
+  }
+
   /**
-   * Renew the Google token, then catch up. Only called from something the user just did
-   * (typing, tapping, switching back to the app, opening the panel), because that gesture is
-   * what lets Google show its window when it needs one.
+   * Renew the Google token, then catch up. The first attempt is silent, which works while the
+   * Google account is still signed in — that is what makes "just open the app" enough. Only the
+   * `interactive` path (a real click, typing, switching back) may show Google's small window.
    */
-  async renewAndSync(): Promise<void> {
+  async renewAndSync(interactive = true): Promise<void> {
     if (!cloud.configured || !cloud.hasSession || !cloud.needsRenewal) return
     if (this.renewing) {
       await this.renewing
       return
     }
-    // without the library loaded, the request would download it mid-gesture and be blocked
-    if (!cloud.gisLoaded) {
+    // a visible pop-up only opens inside a gesture, and only if the library is already loaded
+    if (interactive && !cloud.gisLoaded) {
       void cloud.primeGis()
       this.state = 'auth'
       this.error = 'Preparing Google sign-in — try Renew again in a moment.'
       return
     }
-    this.renewing = cloud.renewIfNeeded()
+    this.renewing = cloud.renewIfNeeded(interactive)
     const ok = await this.renewing
     this.renewing = null
     if (!ok) {
       this.state = 'auth'
-      this.error = cloud.error || 'Google access could not be renewed. Tap Renew access.'
+      this.error = cloud.error || ''
       return
     }
     this.error = ''
@@ -179,15 +190,10 @@ class Sync {
       this.error = ''
       return
     }
-    // a manual click is also a user gesture, so an expired token can be renewed right here
-    if (manual && cloud.needsRenewal) {
-      if (!cloud.gisLoaded) {
-        void cloud.primeGis()
-        this.state = 'auth'
-        this.error = 'Preparing Google sign-in — press Sync now again in a moment.'
-        return
-      }
-      await cloud.renewIfNeeded()
+    if (cloud.needsRenewal) {
+      // silent first: app start, coming back or a manual click all land here
+      if (manual && !cloud.gisLoaded) void cloud.primeGis()
+      await cloud.renewIfNeeded(manual)
     }
     if (cloud.needsRenewal) {
       this.state = 'auth'
@@ -257,11 +263,12 @@ class Sync {
       }
     } catch (e) {
       if (e instanceof AuthError) {
-        // the token is spent, not the permission: keep the session note and wait for the
-        // next thing the user does, which will renew it without a trip to the panel
+        // the token is spent, not the permission: try a window-less renewal once, and keep the
+        // session note so a later gesture can still renew it
         void cloud.markExpired()
         this.state = 'auth'
         this.error = friendlyError(e)
+        this.silentRenew()
         return
       }
       this.state = 'error'
