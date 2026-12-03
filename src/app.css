@@ -20,6 +20,8 @@
   --accent-fill-hover: rgba(97, 175, 239, 0.26);
   --accent-line: rgba(97, 175, 239, 0.45);
   --mono: ui-monospace, 'Cascadia Code', Consolas, Menlo, monospace;
+  /* faint vertical lines behind indentation, one per indent level */
+  --indent-guide: rgba(215, 218, 224, 0.12);
   font-family: system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   font-size: 16px;
   --h1-size: 1.9em;

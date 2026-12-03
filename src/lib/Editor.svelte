@@ -205,7 +205,9 @@
    *   tab stop, which left every wrapped row right of the text above it;
    * - the bullet marker keeps its own space unbreakable, so a row cannot end right after "-";
    * - it is measured in the normal font (--cw is one "ch" of the editor font, resolved on
-   *   .cm-content), so a bigger heading or CJK text does not change the indent width.
+   *   .cm-content), so a bigger heading or CJK text does not change the indent width;
+   * - faint guide lines are painted behind the indentation, one per level (a level is one tab
+   *   stop of the global "Indent" setting), so the depth is visible at a glance.
    */
   const lead = Decoration.mark({ class: 'cm-lead' })
   const hangBox = Decoration.mark({ class: 'cm-hang' })
@@ -239,21 +241,38 @@
               end++
             }
             const rest = text.slice(end)
-            if (!rest) continue
-            const bullet = BULLET_RE.exec(rest)
-            const marker = bullet ? bullet[0].length : 0
-            // nothing to hang: no indentation and no bullet, or a line that is only the marker
-            if (marker === rest.length) continue
+            let marker = 0
+            if (rest) {
+              const bullet = BULLET_RE.exec(rest)
+              marker = bullet ? bullet[0].length : 0
+            }
             const hangCols = cols + marker
             if (!hangCols) continue
-            let d = hang.get(`${cols}:${hangCols}`)
+            const key = `${cols}:${hangCols}:${tabSize}`
+            let d = hang.get(key)
             if (!d) {
+              // one faint 1px line at the start of every indent level (level 0 included), so the
+              // number of lines left of the text is the depth; limited to the real indentation
+              // (not the bullet), so "-- item" deep inside does not get a line under the marker
+              let guides = ''
+              const levels = Math.min(Math.ceil(cols / tabSize), 16)
+              if (levels > 0) {
+                const layers: string[] = []
+                const places: string[] = []
+                for (let i = 0; i < levels; i++) {
+                  layers.push('linear-gradient(var(--indent-guide), var(--indent-guide))')
+                  places.push(`calc(12px + var(--cw) * ${i * tabSize}) 0`)
+                }
+                guides =
+                  ` background-image: ${layers.join(', ')}; background-size: 1px 100%;` +
+                  ` background-position: ${places.join(', ')}; background-repeat: no-repeat;`
+              }
               d = Decoration.line({
                 attributes: {
-                  style: `--cols: ${cols}; padding-left: calc(12px + var(--cw) * ${hangCols}); text-indent: calc(var(--cw) * -${hangCols})`,
+                  style: `--cols: ${cols}; padding-left: calc(12px + var(--cw) * ${hangCols}); text-indent: calc(var(--cw) * -${hangCols});${guides}`,
                 },
               })
-              hang.set(`${cols}:${hangCols}`, d)
+              hang.set(key, d)
             }
             b.add(line.from, line.from, d)
             if (end) b.add(line.from, line.from + end, hangBox)
