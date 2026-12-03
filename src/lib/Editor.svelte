@@ -541,6 +541,10 @@
         fontSize: 'var(--ed-size)',
         fontWeight: '400',
         whiteSpace: 'pre',
+        // text-indent is inherited: without this the line's negative indent shifts the whitespace
+        // inside the box one hang to the left, so the browser reports the caret at the box's left
+        // edge and indent guides grow while the cursor stays put
+        textIndent: '0',
       },
       '.cm-h1': { fontSize: HEADING_SIZES[0], color: HEADING_COLORS[0] },
       '.cm-h2': { fontSize: HEADING_SIZES[1], color: HEADING_COLORS[1] },
